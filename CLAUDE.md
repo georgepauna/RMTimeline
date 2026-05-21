@@ -10,7 +10,16 @@ This file is the entrypoint for any new session. It captures decisions reached s
 
 ## Status
 
-Pre-implementation. Architecture decided; phase-0 validation not yet run. Repo currently has no code.
+**Phase 0 fully passed (May 2026).** rmscene v0.8.0 round-trips rMPP-produced `.rm` files byte-exact, writing renamed layers + visibility-toggled layers back to the device works (xochitl renders the new state correctly), and concurrent writes while xochitl is running are honored on next document open (no service restart needed). Architecture from this file is validated end-to-end on real hardware.
+
+Validation artifacts live under `tools/phase0/`:
+- `inspect_and_roundtrip.py` — parse + write_blocks round-trip check
+- `modify_layers.py` — rename layers + toggle visibility (step 3)
+- `modify_layers_step4.py` — second-iteration rename + re-toggle (step 4)
+
+Test fixture: `RMT2` notebook (UUID `5f7a0f74-146d-4297-a223-0e4de1b0754d`), 3 pages with multi-layer + multi-color content. Pulled into `fixtures/` (git-ignored).
+
+**Next**: validate the Rust parser (`remarkable-lines` crate) against the same fixture, then bootstrap a minimal `rm-appload` Qt/QML skeleton with a Rust backend.
 
 ---
 
