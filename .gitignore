@@ -1,0 +1,27 @@
+# Personal content pulled from rMPP — never commit
+# Real user notebooks may contain private content.
+fixtures/
+
+# Rust / build artifacts
+target/
+build/
+*.rlib
+
+# Node / web tooling (if/when we add it)
+node_modules/
+dist/
+
+# IDE / OS noise
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+
+# Secrets
+.env
+.env.local
+*_id_rsa
+*_id_ed25519
+*.pem
