@@ -1,23 +1,75 @@
 //! Backend binary for the RMTimeline rm-appload app.
 //!
-//! Listens for messages from the QML frontend over the appload Unix-socket
-//! protocol and dispatches them to chapter-editor operations. The first
-//! milestone is just "echo what you got" so we can verify the IPC round-trip
-//! on-device end-to-end. Real chapter-edit messages land later.
+//! Receives typed messages from the QML frontend over the appload Unix-socket
+//! protocol and answers with JSON-encoded responses. Each handler walks the
+//! on-device xochitl notebook directory and (for `APPLY_PLAN`) calls into the
+//! `rm-blocks` chapter editor.
+
+use std::path::{Path, PathBuf};
 
 use appload_client::{
     AppLoad, AppLoadBackend, BackendReplier, Message, MSG_SYSTEM_NEW_COORDINATOR,
 };
 use async_trait::async_trait;
+use rm_blocks::{apply_chapter_plan, Block, ChapterPlan, RmFile, SceneLineItemBlock};
+use serde::{Deserialize, Serialize};
 
-/// Custom message types exchanged with the QML frontend.
+/// Root of the device's notebook directory.
+const NOTEBOOK_ROOT: &str = "/home/root/.local/share/remarkable/xochitl";
+
+/// Custom message types. Frontend-to-backend are odd-numbered ranges 1..99,
+/// backend-to-frontend are 100..199. `MSG_SYSTEM_*` IDs (0xFFFF_FFFE+) are
+/// reserved by appload and handled separately.
 mod msg {
-    /// Frontend → backend: a generic "say hello" request.
-    pub const PING: u32 = 1;
-    /// Backend → frontend: response containing whatever was sent.
-    pub const PONG: u32 = 101;
-    /// Backend → frontend: a status string (used during startup).
-    pub const STATUS: u32 = 110;
+    pub const FRONTEND_LIST_NOTEBOOKS: u32 = 1;
+    pub const FRONTEND_LIST_PAGES: u32 = 2;
+    pub const FRONTEND_APPLY_PLAN: u32 = 3;
+
+    pub const BACKEND_STATUS: u32 = 110;
+    pub const BACKEND_NOTEBOOK_LIST: u32 = 120;
+    pub const BACKEND_PAGE_LIST: u32 = 121;
+    pub const BACKEND_APPLY_RESULT: u32 = 130;
+    pub const BACKEND_ERROR: u32 = 199;
+}
+
+/// Notebook summary sent in `NOTEBOOK_LIST` payload.
+#[derive(Debug, Clone, Serialize)]
+struct NotebookSummary {
+    uuid: String,
+    name: String,
+    page_count: usize,
+}
+
+/// Per-page summary sent in `PAGE_LIST` payload.
+#[derive(Debug, Clone, Serialize)]
+struct PageSummary {
+    page_uuid: String,
+    /// Page number, 1-based, in the notebook's user-visible order.
+    page_number: usize,
+    /// Total visible strokes (excludes tombstones).
+    stroke_count: usize,
+    /// Number of `TreeNodeBlock` non-root layers currently in the page.
+    layer_count: usize,
+    /// Absolute path of xochitl's pre-rendered thumbnail PNG.
+    thumbnail_path: String,
+}
+
+/// Request payload for `APPLY_PLAN`. Mirrors `ChapterPlan` from rm-blocks.
+#[derive(Debug, Clone, Deserialize)]
+struct ApplyPlanRequest {
+    notebook_uuid: String,
+    page_uuid: String,
+    cut_indices: Vec<usize>,
+    stage_names: Vec<String>,
+}
+
+/// Reply payload for `APPLY_PLAN`.
+#[derive(Debug, Clone, Serialize)]
+struct ApplyPlanReply {
+    success: bool,
+    message: String,
+    stages_created: usize,
+    strokes_reassigned: usize,
 }
 
 struct RmTimelineBackend;
@@ -32,25 +84,283 @@ impl AppLoadBackend for RmTimelineBackend {
         match message.msg_type {
             MSG_SYSTEM_NEW_COORDINATOR => {
                 eprintln!("[rmtimeline-backend] frontend connected");
-                let _ = replier.send_message(msg::STATUS, "rmtimeline-backend ready");
+                let _ = replier.send_message(msg::BACKEND_STATUS, "rmtimeline-backend ready");
             }
-            msg::PING => {
-                eprintln!(
-                    "[rmtimeline-backend] PING received: {:?}",
-                    message.contents,
-                );
-                let response = format!(
-                    "pong: {} (rm-blocks header bytes = {})",
-                    message.contents,
-                    rm_blocks::HEADER_V6.len(),
-                );
-                let _ = replier.send_message(msg::PONG, &response);
-            }
+            msg::FRONTEND_LIST_NOTEBOOKS => self.handle_list_notebooks(replier),
+            msg::FRONTEND_LIST_PAGES => self.handle_list_pages(replier, &message.contents),
+            msg::FRONTEND_APPLY_PLAN => self.handle_apply_plan(replier, &message.contents),
             other => {
                 eprintln!("[rmtimeline-backend] unknown msg_type {other}");
+                let _ = replier.send_message(
+                    msg::BACKEND_ERROR,
+                    &format!("unknown msg_type {other}"),
+                );
             }
         }
     }
+}
+
+impl RmTimelineBackend {
+    fn handle_list_notebooks(&self, replier: &BackendReplier<RmTimelineBackend>) {
+        match list_notebooks(Path::new(NOTEBOOK_ROOT)) {
+            Ok(notebooks) => {
+                let json = serde_json::to_string(&notebooks).unwrap_or_else(|e| {
+                    eprintln!("[rmtimeline-backend] notebook list serialise: {e}");
+                    "[]".to_string()
+                });
+                let _ = replier.send_message(msg::BACKEND_NOTEBOOK_LIST, &json);
+            }
+            Err(e) => {
+                let _ = replier.send_message(
+                    msg::BACKEND_ERROR,
+                    &format!("list_notebooks failed: {e}"),
+                );
+            }
+        }
+    }
+
+    fn handle_list_pages(&self, replier: &BackendReplier<RmTimelineBackend>, payload: &str) {
+        // Payload is the notebook UUID as a bare string (not JSON).
+        let uuid = payload.trim();
+        match list_pages(Path::new(NOTEBOOK_ROOT), uuid) {
+            Ok(pages) => {
+                let json = serde_json::to_string(&pages).unwrap_or_else(|e| {
+                    eprintln!("[rmtimeline-backend] page list serialise: {e}");
+                    "[]".to_string()
+                });
+                let _ = replier.send_message(msg::BACKEND_PAGE_LIST, &json);
+            }
+            Err(e) => {
+                let _ = replier.send_message(
+                    msg::BACKEND_ERROR,
+                    &format!("list_pages({uuid}) failed: {e}"),
+                );
+            }
+        }
+    }
+
+    fn handle_apply_plan(&self, replier: &BackendReplier<RmTimelineBackend>, payload: &str) {
+        let req: ApplyPlanRequest = match serde_json::from_str(payload) {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = replier.send_message(
+                    msg::BACKEND_ERROR,
+                    &format!("apply_plan bad JSON: {e}"),
+                );
+                return;
+            }
+        };
+
+        let rm_path = page_rm_path(Path::new(NOTEBOOK_ROOT), &req.notebook_uuid, &req.page_uuid);
+        let bytes = match std::fs::read(&rm_path) {
+            Ok(b) => b,
+            Err(e) => {
+                let _ = replier.send_message(
+                    msg::BACKEND_ERROR,
+                    &format!("read {} failed: {e}", rm_path.display()),
+                );
+                return;
+            }
+        };
+        let mut rm = match RmFile::read(&bytes) {
+            Ok(rm) => rm,
+            Err(e) => {
+                let _ = replier.send_message(
+                    msg::BACKEND_ERROR,
+                    &format!("parse {} failed: {e}", rm_path.display()),
+                );
+                return;
+            }
+        };
+
+        let plan = ChapterPlan {
+            stage_names: req.stage_names,
+            cut_indices: req.cut_indices,
+            clock_base: 10_000,
+            author_byte: 1,
+            start_with_stage1_only_visible: true,
+        };
+
+        let report = match apply_chapter_plan(&mut rm, &plan) {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = replier.send_message(
+                    msg::BACKEND_ERROR,
+                    &format!("apply_chapter_plan failed: {e}"),
+                );
+                return;
+            }
+        };
+
+        // Backup-then-overwrite: keep one `.rmtimeline.bak` so the user can
+        // recover the pre-edit state if they hit "undo" in their head.
+        let backup_path = rm_path.with_extension("rm.rmtimeline.bak");
+        if !backup_path.exists() {
+            if let Err(e) = std::fs::copy(&rm_path, &backup_path) {
+                let _ = replier.send_message(
+                    msg::BACKEND_ERROR,
+                    &format!("backup {} failed: {e}", backup_path.display()),
+                );
+                return;
+            }
+        }
+        let out_bytes = rm.write();
+        if let Err(e) = std::fs::write(&rm_path, &out_bytes) {
+            let _ = replier.send_message(
+                msg::BACKEND_ERROR,
+                &format!("write {} failed: {e}", rm_path.display()),
+            );
+            return;
+        }
+
+        let reply = ApplyPlanReply {
+            success: true,
+            message: format!(
+                "Wrote {} bytes ({} stages, {} strokes reassigned)",
+                out_bytes.len(),
+                report.stages_created,
+                report.strokes_reassigned
+            ),
+            stages_created: report.stages_created,
+            strokes_reassigned: report.strokes_reassigned,
+        };
+        let json = serde_json::to_string(&reply).unwrap_or_else(|_| "{}".to_string());
+        let _ = replier.send_message(msg::BACKEND_APPLY_RESULT, &json);
+    }
+}
+
+/// Walk `root`, return all documents (not folders, not deleted). One entry per
+/// `*.metadata` file whose JSON has `"type": "DocumentType"` and not `"deleted": true`.
+fn list_notebooks(root: &Path) -> std::io::Result<Vec<NotebookSummary>> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(root)? {
+        let entry = entry?;
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+        if !name.ends_with(".metadata") {
+            continue;
+        }
+        let uuid = name.trim_end_matches(".metadata").to_string();
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(_) => continue,
+        };
+        let meta: serde_json::Value = match serde_json::from_slice(&bytes) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        if meta.get("type").and_then(|v| v.as_str()) != Some("DocumentType") {
+            continue;
+        }
+        if meta.get("deleted").and_then(|v| v.as_bool()).unwrap_or(false) {
+            continue;
+        }
+        let visible_name = meta
+            .get("visibleName")
+            .and_then(|v| v.as_str())
+            .unwrap_or("(unnamed)")
+            .to_string();
+
+        // page count: from the .content JSON's cPages.pages array.
+        let content_path = root.join(format!("{uuid}.content"));
+        let page_count = match std::fs::read(&content_path) {
+            Ok(b) => match serde_json::from_slice::<serde_json::Value>(&b) {
+                Ok(c) => c
+                    .pointer("/cPages/pages")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.len())
+                    .or_else(|| {
+                        c.get("pages").and_then(|v| v.as_array()).map(|a| a.len())
+                    })
+                    .unwrap_or(0),
+                Err(_) => 0,
+            },
+            Err(_) => 0,
+        };
+
+        out.push(NotebookSummary { uuid, name: visible_name, page_count });
+    }
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    Ok(out)
+}
+
+/// For a given notebook, walk its `.content` file's page list, then for each
+/// page open the `.rm` to count visible strokes and named (non-root) layers.
+fn list_pages(root: &Path, notebook_uuid: &str) -> std::io::Result<Vec<PageSummary>> {
+    let content_path = root.join(format!("{notebook_uuid}.content"));
+    let content_bytes = std::fs::read(&content_path)?;
+    let content: serde_json::Value = serde_json::from_slice(&content_bytes)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+
+    // Page ids live at /cPages/pages[*]/id (firmware 3.x). Older firmwares used /pages
+    // as a flat list of UUID strings — handle both.
+    let page_uuids: Vec<String> = content
+        .pointer("/cPages/pages")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|p| p.get("id").and_then(|v| v.as_str()).map(String::from))
+                .collect()
+        })
+        .or_else(|| {
+            content.get("pages").and_then(|v| v.as_array()).map(|arr| {
+                arr.iter().filter_map(|v| v.as_str().map(String::from)).collect()
+            })
+        })
+        .unwrap_or_default();
+
+    let mut out = Vec::with_capacity(page_uuids.len());
+    for (idx, page_uuid) in page_uuids.iter().enumerate() {
+        let rm_path = page_rm_path(root, notebook_uuid, page_uuid);
+        let (stroke_count, layer_count) = match count_strokes_and_layers(&rm_path) {
+            Ok(t) => t,
+            Err(_) => (0, 0),
+        };
+        let thumbnail_path = root
+            .join(format!("{notebook_uuid}.thumbnails"))
+            .join(format!("{page_uuid}.png"))
+            .to_string_lossy()
+            .into_owned();
+        out.push(PageSummary {
+            page_uuid: page_uuid.clone(),
+            page_number: idx + 1,
+            stroke_count,
+            layer_count,
+            thumbnail_path,
+        });
+    }
+    Ok(out)
+}
+
+fn count_strokes_and_layers(rm_path: &Path) -> std::io::Result<(usize, usize)> {
+    let bytes = std::fs::read(rm_path)?;
+    let rm = RmFile::read(&bytes)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{e}")))?;
+    let mut strokes = 0usize;
+    let mut layers = 0usize;
+    for block in &rm.blocks {
+        let Block::Opaque(o) = block;
+        if o.block_type == rm_blocks::BLOCK_TYPE_SCENE_LINE_ITEM {
+            if let Ok(line) = SceneLineItemBlock::parse(o) {
+                if !line.is_tombstoned() {
+                    strokes += 1;
+                }
+            }
+        }
+        if o.block_type == rm_blocks::BLOCK_TYPE_TREE_NODE {
+            // Don't count the empty-label root group.
+            if let Ok(tn) = rm_blocks::TreeNodeBlock::parse(o) {
+                if !tn.label.value.is_empty() {
+                    layers += 1;
+                }
+            }
+        }
+    }
+    Ok((strokes, layers))
+}
+
+fn page_rm_path(root: &Path, notebook_uuid: &str, page_uuid: &str) -> PathBuf {
+    root.join(notebook_uuid).join(format!("{page_uuid}.rm"))
 }
 
 #[tokio::main]
