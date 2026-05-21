@@ -15,7 +15,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use rm_blocks::{Block, RmFile};
+use rm_blocks::{Block, RmFile, TreeNodeBlock, BLOCK_TYPE_TREE_NODE};
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
@@ -85,6 +85,36 @@ fn main() -> ExitCode {
                 rm.blocks.len(),
                 summary.join(" ")
             );
+            // Per-TreeNodeBlock detail + per-block round-trip via deep parse.
+            for (i, block) in rm.blocks.iter().enumerate() {
+                let Block::Opaque(o) = block;
+                if o.block_type != BLOCK_TYPE_TREE_NODE {
+                    continue;
+                }
+                match TreeNodeBlock::parse(o) {
+                    Ok(tn) => {
+                        let rebuilt = tn.to_opaque();
+                        let match_str = if rebuilt == *o { "byte-exact" } else { "DIFFERS" };
+                        println!(
+                            "      block[{i:2}] TreeNode: node_id={:?} label={:?} visible={} ts_label={:?} ts_visible={:?} tail={}B [{}]",
+                            tn.node_id,
+                            tn.label.value,
+                            tn.visible.value,
+                            tn.label.timestamp,
+                            tn.visible.timestamp,
+                            tn.tail.len(),
+                            match_str,
+                        );
+                        if rebuilt != *o {
+                            all_pass = false;
+                        }
+                    }
+                    Err(e) => {
+                        println!("      block[{i:2}] TreeNode parse FAILED: {e}");
+                        all_pass = false;
+                    }
+                }
+            }
         } else {
             all_pass = false;
             let first_diff = first_diff_offset(&bytes, &rewritten);

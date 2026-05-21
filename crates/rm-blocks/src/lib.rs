@@ -30,13 +30,24 @@
 
 #![doc(html_root_url = "https://docs.rs/rm-blocks/0.1.0")]
 
+pub mod tagged;
+pub mod tree_node;
+
+pub use tagged::{CrdtId, LwwValue, TagType, TaggedReader, TaggedWriter};
+pub use tree_node::TreeNodeBlock;
+
 /// The expected ASCII file header for a v6 `.rm` file. 43 bytes, space-padded.
 pub const HEADER_V6: &[u8; 43] = b"reMarkable .lines file, version=6          ";
+
+/// Block type byte for `TreeNodeBlock`.
+pub const BLOCK_TYPE_TREE_NODE: u8 = 0x02;
+/// Block type byte for `SceneLineItemBlock`.
+pub const BLOCK_TYPE_SCENE_LINE_ITEM: u8 = 0x05;
 
 /// Size of one block's fixed-size header (length + reserved + versions + type).
 const BLOCK_HEADER_SIZE: usize = 8;
 
-/// Errors that can occur while reading an `.rm` file.
+/// Errors that can occur while reading or parsing an `.rm` file.
 #[derive(Debug)]
 pub enum ReadError {
     /// File is shorter than the 43-byte ASCII header.
@@ -59,6 +70,33 @@ pub enum ReadError {
         /// Number of bytes actually remaining in the file.
         remaining: usize,
     },
+    /// Hit end of input while reading a tagged-field value.
+    Truncated {
+        /// Byte offset within the current payload at which we ran out.
+        at: usize,
+    },
+    /// Varuint had more than 10 continuation bytes (overflows u64).
+    VaruintOverflow,
+    /// Tag's low-4-bits didn't match any known `TagType`.
+    BadTagType(u8),
+    /// Tag's (index, type) didn't match what the parser expected.
+    UnexpectedTag {
+        /// Field index the parser expected.
+        expected_index: u64,
+        /// Tag type the parser expected.
+        expected_type: tagged::TagType,
+        /// Field index actually encoded in the tag.
+        got_index: u64,
+        /// Tag type actually encoded in the tag.
+        got_type: tagged::TagType,
+    },
+    /// `read_string` saw the `is_ascii` flag set to something other than 1.
+    UnexpectedStringFlag(u8),
+    /// String body bytes were not valid UTF-8.
+    InvalidUtf8 {
+        /// Byte offset where the string started.
+        at: usize,
+    },
 }
 
 impl core::fmt::Display for ReadError {
@@ -74,6 +112,15 @@ impl core::fmt::Display for ReadError {
                 f,
                 "truncated block payload at offset {offset}: claims {claimed} bytes but only {remaining} left",
             ),
+            Self::Truncated { at } => write!(f, "truncated tagged-field stream at offset {at}"),
+            Self::VaruintOverflow => f.write_str("varuint overflows u64"),
+            Self::BadTagType(v) => write!(f, "unknown tag type 0x{v:x}"),
+            Self::UnexpectedTag { expected_index, expected_type, got_index, got_type } => write!(
+                f,
+                "expected tag({expected_index}, {expected_type}); got tag({got_index}, {got_type})",
+            ),
+            Self::UnexpectedStringFlag(v) => write!(f, "string is_ascii flag = {v}, expected 1"),
+            Self::InvalidUtf8 { at } => write!(f, "invalid UTF-8 in string at offset {at}"),
         }
     }
 }
