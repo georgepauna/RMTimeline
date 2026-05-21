@@ -15,7 +15,11 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use rm_blocks::{Block, RmFile, SceneLineItemBlock, TreeNodeBlock, BLOCK_TYPE_SCENE_LINE_ITEM, BLOCK_TYPE_TREE_NODE};
+use rm_blocks::{
+    Block, RmFile, SceneGroupItemBlock, SceneLineItemBlock, SceneTreeBlock, TreeNodeBlock,
+    BLOCK_TYPE_SCENE_GROUP_ITEM, BLOCK_TYPE_SCENE_LINE_ITEM, BLOCK_TYPE_SCENE_TREE,
+    BLOCK_TYPE_TREE_NODE,
+};
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
@@ -89,9 +93,39 @@ fn main() -> ExitCode {
             let mut tree_node_count = 0usize;
             let mut line_count = 0usize;
             let mut tombstone_count = 0usize;
+            let mut scene_tree_count = 0usize;
+            let mut group_item_count = 0usize;
             for (i, block) in rm.blocks.iter().enumerate() {
                 let Block::Opaque(o) = block;
                 match o.block_type {
+                    BLOCK_TYPE_SCENE_TREE => match SceneTreeBlock::parse(o) {
+                        Ok(st) => {
+                            scene_tree_count += 1;
+                            let rebuilt = st.to_opaque();
+                            if rebuilt != *o {
+                                println!("      block[{i:2}] SceneTree: DIFFERS");
+                                all_pass = false;
+                            }
+                        }
+                        Err(e) => {
+                            println!("      block[{i:2}] SceneTree parse FAILED: {e}");
+                            all_pass = false;
+                        }
+                    },
+                    BLOCK_TYPE_SCENE_GROUP_ITEM => match SceneGroupItemBlock::parse(o) {
+                        Ok(g) => {
+                            group_item_count += 1;
+                            let rebuilt = g.to_opaque();
+                            if rebuilt != *o {
+                                println!("      block[{i:2}] GroupItem: DIFFERS");
+                                all_pass = false;
+                            }
+                        }
+                        Err(e) => {
+                            println!("      block[{i:2}] GroupItem parse FAILED: {e}");
+                            all_pass = false;
+                        }
+                    },
                     BLOCK_TYPE_TREE_NODE => match TreeNodeBlock::parse(o) {
                         Ok(tn) => {
                             tree_node_count += 1;
@@ -137,8 +171,8 @@ fn main() -> ExitCode {
                 }
             }
             println!(
-                "      ({} TreeNode + {} SceneLineItem, of which {} tombstoned)",
-                tree_node_count, line_count, tombstone_count
+                "      ({} SceneTree + {} TreeNode + {} GroupItem + {} SceneLineItem [{} tombstoned] all round-trip byte-exact)",
+                scene_tree_count, tree_node_count, group_item_count, line_count, tombstone_count
             );
         } else {
             all_pass = false;

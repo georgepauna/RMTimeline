@@ -52,7 +52,7 @@ impl fmt::Display for TagType {
 
 /// A CRDT id pair — used both for "stable identity of a value" and for
 /// Lamport-clock-style timestamps on LWW values.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CrdtId {
     /// Author byte (looked up via `AuthorIdsBlock`). Typically `0` for "root"
     /// items or `1` for "this device wrote me".
@@ -244,6 +244,12 @@ impl<'a> TaggedReader<'a> {
         self.read_u32_le()
     }
 
+    /// Read a tagged bool (`tag(index, Byte1)` + single byte).
+    pub fn read_bool(&mut self, index: u64) -> Result<bool, ReadError> {
+        self.read_tag(index, TagType::Byte1)?;
+        Ok(self.read_u8()? != 0)
+    }
+
     /// Read a LWW bool at the given tag index.
     pub fn read_lww_bool(&mut self, index: u64) -> Result<LwwValue<bool>, ReadError> {
         let sub = self.read_subblock(index)?;
@@ -342,6 +348,12 @@ impl TaggedWriter {
     pub fn write_int(&mut self, index: u64, value: u32) {
         self.write_tag(index, TagType::Byte4);
         self.out.extend_from_slice(&value.to_le_bytes());
+    }
+
+    /// Write a tagged bool (`tag(index, Byte1)` + single byte).
+    pub fn write_bool(&mut self, index: u64, value: bool) {
+        self.write_tag(index, TagType::Byte1);
+        self.out.push(u8::from(value));
     }
 
     /// Write a LWW string at the given tag index.

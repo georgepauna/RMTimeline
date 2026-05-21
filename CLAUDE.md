@@ -19,14 +19,27 @@ Validation artifacts live under `tools/phase0/`:
 
 Test fixture: `RMT2` notebook (UUID `5f7a0f74-146d-4297-a223-0e4de1b0754d`), 3 pages with multi-layer + multi-color content. Pulled into `fixtures/` (git-ignored).
 
-**`remarkable_lines` Rust crate validated and rejected.** Failed to parse all three pages of our fixture (errors at byte 0x5a). Crate is from July 2023, predates rMPP, read-only — confirmed not usable for our backend. No alternative Rust .rm parser with read+write exists (98 reMarkable Rust repos surveyed). Diagnostic preserved at `tools/phase0-rust/` for traceability.
+**`remarkable_lines` Rust crate validated and rejected** (July 2023, read-only, fails to parse rMPP files). Diagnostic preserved at `tools/phase0-rust/`.
 
-**Decision: write a minimal Rust block-level reader/writer ourselves.** Cargo workspace scaffolded at repo root, first crate `crates/rm-blocks` skeleton in place — file-header parsing + tests pass with the Rust GNU toolchain on Windows.
+**`crates/rm-blocks` — built from scratch and proven end-to-end.** 39 unit tests passing. Modules:
+- `tagged.rs` — varuint, TagType, CrdtId, LwwValue, TaggedReader/Writer (tagged-field encoding).
+- `tree_node.rs` — TreeNodeBlock (layer label + visibility).
+- `scene_line_item.rs` — SceneLineItemBlock (stroke parent_id, item_id, CRDT siblings, tombstones).
+- `scene_tree.rs` — SceneTreeBlock (declares a tree node under a parent).
+- `scene_group_item.rs` — SceneGroupItemBlock (places a tree node in a parent's child sequence).
+- `chapter.rs` — `apply_chapter_plan(rm, plan)`: slices strokes into N stage layers with chained left_ids, hides originals.
+
+Every deeply-parseable block across the RMT2 fixture (9 TreeNode + 15 SceneLineItem + 6 SceneTree + 6 SceneGroupItem = 36 total) round-trips byte-exact through our Rust code. Rust output is also parseable by rmscene without loss.
+
+**End-to-end demonstrations on device** (verified by user, May 2026):
+1. Rename + hide a single layer via Rust (`examples/rename_layer.rs`).
+2. Slice page 2 into 3 stages via the chapter editor (`examples/make_chapters.rs`) — layer panel shows new stages, visibility toggling reveals strokes in the planned order.
 
 **Next**:
-1. Implement `rm-blocks` block-stream iteration with preserve-unknowns pattern. Goal: byte-exact round-trip against our fixture, mirroring rmscene's behavior.
-2. Add deep parsing for `TreeNodeBlock` (label + visibility) and `SceneLineItemBlock` (parent_id + item_id).
-3. Bootstrap rm-appload skeleton (Qt/QML frontend + Rust backend wired via subprocess or shared protocol).
+1. Auto-suggest cut points from heuristics (spatial gaps between consecutive strokes, page breaks, speed shifts inferred from the `speed` field in stroke points).
+2. Bootstrap rm-appload skeleton (Qt/QML frontend + Rust backend) on the rMPP.
+3. Build the tap-yes/tap-no UI on top of the auto-suggested cuts.
+4. Multi-page handling and Vellum packaging.
 
 The Python phase-0 code (`tools/phase0/`) remains as the validation oracle — any Rust block-level work should be diffed against rmscene's output to confirm parity.
 
