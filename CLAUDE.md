@@ -19,7 +19,16 @@ Validation artifacts live under `tools/phase0/`:
 
 Test fixture: `RMT2` notebook (UUID `5f7a0f74-146d-4297-a223-0e4de1b0754d`), 3 pages with multi-layer + multi-color content. Pulled into `fixtures/` (git-ignored).
 
-**Next**: validate the Rust parser (`remarkable-lines` crate) against the same fixture, then bootstrap a minimal `rm-appload` Qt/QML skeleton with a Rust backend.
+**`remarkable_lines` Rust crate validated and rejected.** Failed to parse all three pages of our fixture (errors at byte 0x5a). Crate is from July 2023, predates rMPP, read-only — confirmed not usable for our backend. No alternative Rust .rm parser with read+write exists (98 reMarkable Rust repos surveyed). Diagnostic preserved at `tools/phase0-rust/` for traceability.
+
+**Decision: write a minimal Rust block-level reader/writer ourselves.** Cargo workspace scaffolded at repo root, first crate `crates/rm-blocks` skeleton in place — file-header parsing + tests pass with the Rust GNU toolchain on Windows.
+
+**Next**:
+1. Implement `rm-blocks` block-stream iteration with preserve-unknowns pattern. Goal: byte-exact round-trip against our fixture, mirroring rmscene's behavior.
+2. Add deep parsing for `TreeNodeBlock` (label + visibility) and `SceneLineItemBlock` (parent_id + item_id).
+3. Bootstrap rm-appload skeleton (Qt/QML frontend + Rust backend wired via subprocess or shared protocol).
+
+The Python phase-0 code (`tools/phase0/`) remains as the validation oracle — any Rust block-level work should be diffed against rmscene's output to confirm parity.
 
 ---
 

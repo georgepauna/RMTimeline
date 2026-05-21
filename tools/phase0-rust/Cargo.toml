@@ -1,0 +1,8 @@
+[package]
+name = "rmtimeline-phase0-rust"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+remarkable_lines = "0.1"
