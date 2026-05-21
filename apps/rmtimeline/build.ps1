@@ -16,6 +16,14 @@ $output = Join-Path $here "output"
 $rcc = Join-Path $root ".venv\Lib\site-packages\PySide6\rcc.exe"
 $cargo = "C:\Users\RPG\.cargo\bin\cargo.exe"
 
+# Refresh PATH so zig (used by the cross-compile linker wrapper) is reachable
+# from cargo's spawned linker subprocess. winget installs zig.zig and updates
+# the persistent user PATH but doesn't touch the current shell session.
+$env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
+if (-not (Get-Command zig -ErrorAction SilentlyContinue)) {
+    Write-Error "zig not found on PATH -- install with 'winget install zig.zig'"
+}
+
 if (-not (Test-Path $rcc))   { Write-Error "rcc.exe not found at $rcc" }
 if (-not (Test-Path $cargo)) { Write-Error "cargo.exe not found at $cargo" }
 

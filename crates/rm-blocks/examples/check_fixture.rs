@@ -153,10 +153,31 @@ fn main() -> ExitCode {
                             let rebuilt = line.to_opaque();
                             let match_str = if rebuilt == *o { "byte-exact" } else { "DIFFERS" };
                             let kind = if line.is_tombstoned() { "TOMB " } else { "Line " };
+                            // Try parse_line for visible strokes — confirms the point geometry parses.
+                            let point_info = if line.is_tombstoned() {
+                                "(tombstone)".to_string()
+                            } else {
+                                match line.parse_line() {
+                                    Ok(Some(l)) => format!(
+                                        "{} pts, tool={} color={} first=({:.1},{:.1}) last=({:.1},{:.1})",
+                                        l.points.len(),
+                                        l.tool,
+                                        l.color,
+                                        l.points.first().map(|p| p.x).unwrap_or(0.0),
+                                        l.points.first().map(|p| p.y).unwrap_or(0.0),
+                                        l.points.last().map(|p| p.x).unwrap_or(0.0),
+                                        l.points.last().map(|p| p.y).unwrap_or(0.0),
+                                    ),
+                                    Ok(None) => "(no value subblock)".to_string(),
+                                    Err(e) => {
+                                        all_pass = false;
+                                        format!("parse_line ERROR: {e}")
+                                    }
+                                }
+                            };
                             println!(
-                                "      block[{i:2}] {kind}: parent={:?} item={:?} left={:?} right={:?} del={} value_tail={}B [{}]",
-                                line.parent_id, line.item_id, line.left_id, line.right_id,
-                                line.deleted_length, line.value_tail.len(), match_str,
+                                "      block[{i:2}] {kind}: parent={:?} item={:?} cv={} value_tail={}B [{}] {point_info}",
+                                line.parent_id, line.item_id, line.current_version, line.value_tail.len(), match_str,
                             );
                             if rebuilt != *o {
                                 all_pass = false;
