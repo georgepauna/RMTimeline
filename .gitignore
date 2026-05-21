@@ -2,6 +2,11 @@
 # Real user notebooks may contain private content.
 fixtures/
 
+# Python
+.venv/
+__pycache__/
+*.pyc
+
 # Rust / build artifacts
 target/
 build/
