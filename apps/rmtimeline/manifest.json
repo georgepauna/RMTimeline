@@ -1,6 +1,6 @@
 {
     "name": "RMTimeline",
-    "loadsBackend": false,
+    "loadsBackend": true,
     "entry": "/ui/main.qml",
     "id": "rmtimeline",
     "supportsScaling": true,

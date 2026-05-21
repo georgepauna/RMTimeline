@@ -1,0 +1,21 @@
+[package]
+name = "rmtimeline-backend"
+description = "Backend binary for the RMTimeline rm-appload app. Receives chapter-edit requests from the QML frontend over the appload Unix socket, runs apply_chapter_plan, and reports results."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "rmtimeline-backend"
+path = "src/main.rs"
+
+[dependencies]
+appload-client = { path = "../appload-client" }
+rm-blocks = { path = "../rm-blocks" }
+async-trait = "0.1"
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread"] }

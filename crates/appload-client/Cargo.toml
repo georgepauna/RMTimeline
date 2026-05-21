@@ -1,0 +1,18 @@
+# Vendored from https://github.com/asivery/rm-appload @ backends/appload-clients/rust-backend/
+# Original author: asivery. Licensed under the same terms as rm-appload.
+# Kept verbatim so future upstream updates can be diffed cleanly.
+
+[package]
+name = "appload-client"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+anyhow = "1.0.95"
+async-trait = "0.1.83"
+libc = "0.2.169"
+tokio = { features = ["sync"], version = "1" }
+
+# Vendored upstream code — don't apply our workspace pedantic lints to it
+# (missing-docs warnings etc.) so future upstream sync stays a clean diff.
+

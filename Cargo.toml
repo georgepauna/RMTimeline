@@ -1,6 +1,17 @@
 [workspace]
 resolver = "3"
-members = ["crates/rm-blocks"]
+members = [
+    "crates/appload-client",
+    "crates/rm-blocks",
+    "crates/rmtimeline-backend",
+]
+# rm-blocks builds on any host (pure Rust). appload-client + rmtimeline-backend
+# only compile for Unix targets (they use AF_UNIX sockets), so we keep them out
+# of the default member list — `cargo build` and `cargo test` run on the host
+# without trying to compile them. Build the backend explicitly with
+# `cargo build --target aarch64-unknown-linux-gnu -p rmtimeline-backend`.
+default-members = ["crates/rm-blocks"]
+
 # tools/phase0-rust is its own Cargo project, deliberately not in the workspace.
 
 [workspace.package]
