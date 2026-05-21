@@ -2,6 +2,12 @@
 # Real user notebooks may contain private content.
 fixtures/
 
+# Scratch/work-area files (downloads, intermediate artifacts)
+.scratch/
+
+# rm-appload build output (regenerable from sources)
+apps/*/output/
+
 # Python
 .venv/
 __pycache__/
