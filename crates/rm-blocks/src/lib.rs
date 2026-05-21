@@ -30,9 +30,11 @@
 
 #![doc(html_root_url = "https://docs.rs/rm-blocks/0.1.0")]
 
+pub mod scene_line_item;
 pub mod tagged;
 pub mod tree_node;
 
+pub use scene_line_item::SceneLineItemBlock;
 pub use tagged::{CrdtId, LwwValue, TagType, TaggedReader, TaggedWriter};
 pub use tree_node::TreeNodeBlock;
 

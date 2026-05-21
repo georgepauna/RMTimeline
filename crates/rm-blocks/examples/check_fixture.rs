@@ -15,7 +15,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use rm_blocks::{Block, RmFile, TreeNodeBlock, BLOCK_TYPE_TREE_NODE};
+use rm_blocks::{Block, RmFile, SceneLineItemBlock, TreeNodeBlock, BLOCK_TYPE_SCENE_LINE_ITEM, BLOCK_TYPE_TREE_NODE};
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
@@ -85,36 +85,61 @@ fn main() -> ExitCode {
                 rm.blocks.len(),
                 summary.join(" ")
             );
-            // Per-TreeNodeBlock detail + per-block round-trip via deep parse.
+            // Per-TreeNode and per-SceneLineItem detail + per-block round-trip.
+            let mut tree_node_count = 0usize;
+            let mut line_count = 0usize;
+            let mut tombstone_count = 0usize;
             for (i, block) in rm.blocks.iter().enumerate() {
                 let Block::Opaque(o) = block;
-                if o.block_type != BLOCK_TYPE_TREE_NODE {
-                    continue;
-                }
-                match TreeNodeBlock::parse(o) {
-                    Ok(tn) => {
-                        let rebuilt = tn.to_opaque();
-                        let match_str = if rebuilt == *o { "byte-exact" } else { "DIFFERS" };
-                        println!(
-                            "      block[{i:2}] TreeNode: node_id={:?} label={:?} visible={} ts_label={:?} ts_visible={:?} tail={}B [{}]",
-                            tn.node_id,
-                            tn.label.value,
-                            tn.visible.value,
-                            tn.label.timestamp,
-                            tn.visible.timestamp,
-                            tn.tail.len(),
-                            match_str,
-                        );
-                        if rebuilt != *o {
+                match o.block_type {
+                    BLOCK_TYPE_TREE_NODE => match TreeNodeBlock::parse(o) {
+                        Ok(tn) => {
+                            tree_node_count += 1;
+                            let rebuilt = tn.to_opaque();
+                            let match_str = if rebuilt == *o { "byte-exact" } else { "DIFFERS" };
+                            println!(
+                                "      block[{i:2}] TreeNode: node_id={:?} label={:?} visible={} tail={}B [{}]",
+                                tn.node_id, tn.label.value, tn.visible.value, tn.tail.len(), match_str,
+                            );
+                            if rebuilt != *o {
+                                all_pass = false;
+                            }
+                        }
+                        Err(e) => {
+                            println!("      block[{i:2}] TreeNode parse FAILED: {e}");
                             all_pass = false;
                         }
-                    }
-                    Err(e) => {
-                        println!("      block[{i:2}] TreeNode parse FAILED: {e}");
-                        all_pass = false;
-                    }
+                    },
+                    BLOCK_TYPE_SCENE_LINE_ITEM => match SceneLineItemBlock::parse(o) {
+                        Ok(line) => {
+                            line_count += 1;
+                            if line.is_tombstoned() {
+                                tombstone_count += 1;
+                            }
+                            let rebuilt = line.to_opaque();
+                            let match_str = if rebuilt == *o { "byte-exact" } else { "DIFFERS" };
+                            let kind = if line.is_tombstoned() { "TOMB " } else { "Line " };
+                            println!(
+                                "      block[{i:2}] {kind}: parent={:?} item={:?} left={:?} right={:?} del={} value_tail={}B [{}]",
+                                line.parent_id, line.item_id, line.left_id, line.right_id,
+                                line.deleted_length, line.value_tail.len(), match_str,
+                            );
+                            if rebuilt != *o {
+                                all_pass = false;
+                            }
+                        }
+                        Err(e) => {
+                            println!("      block[{i:2}] SceneLineItem parse FAILED: {e}");
+                            all_pass = false;
+                        }
+                    },
+                    _ => {}
                 }
             }
+            println!(
+                "      ({} TreeNode + {} SceneLineItem, of which {} tombstoned)",
+                tree_node_count, line_count, tombstone_count
+            );
         } else {
             all_pass = false;
             let first_diff = first_diff_offset(&bytes, &rewritten);

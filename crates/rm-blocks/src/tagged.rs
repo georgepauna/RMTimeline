@@ -238,6 +238,12 @@ impl<'a> TaggedReader<'a> {
         Ok(LwwValue { timestamp, value })
     }
 
+    /// Read a tagged `u32` (`tag(index, Byte4)` + little-endian uint32).
+    pub fn read_int(&mut self, index: u64) -> Result<u32, ReadError> {
+        self.read_tag(index, TagType::Byte4)?;
+        self.read_u32_le()
+    }
+
     /// Read a LWW bool at the given tag index.
     pub fn read_lww_bool(&mut self, index: u64) -> Result<LwwValue<bool>, ReadError> {
         let sub = self.read_subblock(index)?;
@@ -330,6 +336,12 @@ impl TaggedWriter {
             w.out.push(1); // is_ascii flag (always 1 per rmscene)
             w.out.extend_from_slice(value.as_bytes());
         });
+    }
+
+    /// Write a tagged `u32` (`tag(index, Byte4)` + little-endian uint32).
+    pub fn write_int(&mut self, index: u64, value: u32) {
+        self.write_tag(index, TagType::Byte4);
+        self.out.extend_from_slice(&value.to_le_bytes());
     }
 
     /// Write a LWW string at the given tag index.
