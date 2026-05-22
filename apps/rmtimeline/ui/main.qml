@@ -2,6 +2,7 @@ import QtQuick 2.5
 import QtQuick.Controls 2.5
 import net.asivery.AppLoad 1.0
 import net.asivery.ApploadUtils
+import "build_info.js" as Build
 
 Rectangle {
     id: root
@@ -290,17 +291,26 @@ Rectangle {
         anchors.right: parent.right
         height: 100
         color: "white"
-        Text {
+        Column {
             anchors.left: parent.left; anchors.leftMargin: 30
             anchors.verticalCenter: parent.verticalCenter
-            text: "RMTimeline"
-            font.pointSize: 36; font.bold: true
+            spacing: 2
+            Text {
+                text: "RMTimeline"
+                font.pointSize: 36; font.bold: true
+            }
+            Text {
+                // Build stamp confirms which compiled rcc is actually loaded —
+                // see ui/build_info.js for the regeneration mechanism.
+                text: "build " + Build.BUILD_ID
+                font.pointSize: 11; font.bold: true; color: "#444"
+            }
         }
         Text {
             anchors.right: parent.right; anchors.rightMargin: 30
             anchors.verticalCenter: parent.verticalCenter
             text: root.status
-            font.pointSize: 16; color: "#666"
+            font.pointSize: 16; font.bold: true; color: "#333"
         }
         Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom; height: 2; color: "black" }
     }
@@ -346,7 +356,7 @@ Rectangle {
                             anchors.leftMargin: 20; anchors.rightMargin: 20
                             spacing: 12
                             Text { width: parent.width; text: modelData.name; font.pointSize: 22; font.bold: true; elide: Text.ElideRight; wrapMode: Text.NoWrap }
-                            Text { width: parent.width; text: modelData.page_count + " page" + (modelData.page_count === 1 ? "" : "s"); font.pointSize: 16; color: "#555" }
+                            Text { width: parent.width; text: modelData.page_count + " page" + (modelData.page_count === 1 ? "" : "s"); font.pointSize: 16; font.bold: true; color: "#333" }
                         }
                         MouseArea {
                             anchors.fill: parent
@@ -395,7 +405,7 @@ Rectangle {
                         spacing: 6
                         Text { text: "Page " + modelData.page_number; font.pointSize: 22; font.bold: true }
                         Text { text: modelData.stroke_count + " visible stroke" + (modelData.stroke_count === 1 ? "" : "s"); font.pointSize: 18 }
-                        Text { text: modelData.layer_count + " existing layer" + (modelData.layer_count === 1 ? "" : "s"); font.pointSize: 18; color: "#555" }
+                        Text { text: modelData.layer_count + " existing layer" + (modelData.layer_count === 1 ? "" : "s"); font.pointSize: 18; font.bold: true; color: "#333" }
                     }
                     MouseArea {
                         anchors.fill: parent
@@ -667,19 +677,23 @@ Rectangle {
                                 height: 110
                                 color: "white"; border.width: 2; border.color: "black"; radius: 6
 
-                                // Visibility toggle
+                                // Visibility toggle — radio-button style with a real inner Rectangle
+                                // (not a Unicode glyph) so the inner dot is geometrically centered,
+                                // not optically biased low by the glyph's baseline.
                                 Rectangle {
                                     id: visToggle
                                     anchors.left: parent.left; anchors.leftMargin: 10
                                     anchors.verticalCenter: parent.verticalCenter
                                     width: 50; height: 50; radius: 25
                                     border.width: 2; border.color: "black"
-                                    color: modelData.visible ? "black" : "white"
-                                    Text {
-                                        anchors.centerIn: parent
-                                        text: modelData.visible ? "●" : "○"
-                                        font.pointSize: 22
-                                        color: modelData.visible ? "white" : "black"
+                                    color: "white"
+                                    Rectangle {
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        anchors.verticalCenterOffset: -1
+                                        width: 26; height: 26; radius: 13
+                                        color: "black"
+                                        visible: modelData.visible
                                     }
                                     MouseArea {
                                         anchors.fill: parent
@@ -706,19 +720,28 @@ Rectangle {
                                         Text {
                                             anchors.verticalCenter: parent.verticalCenter
                                             text: modelData.ranges.length === 0 ? "(no strokes assigned)" : "ranges:"
-                                            font.pointSize: 12; color: "#666"
+                                            font.pointSize: 12; font.bold: true; color: "#333"
                                         }
                                         Repeater {
                                             model: modelData.ranges
                                             delegate: Rectangle {
-                                                radius: 4
-                                                border.width: 1; border.color: "black"; color: "#f0f0f0"
-                                                width: chipText.width + 16; height: 28
-                                                Text {
-                                                    id: chipText
+                                                radius: 6
+                                                border.width: 2; border.color: "#444"; color: "#eee"
+                                                width: chipRow.width + 16; height: 36
+                                                Row {
+                                                    id: chipRow
                                                     anchors.centerIn: parent
-                                                    text: modelData[0] + "–" + modelData[1]
-                                                    font.pointSize: 13
+                                                    spacing: 6
+                                                    Text {
+                                                        anchors.verticalCenter: parent.verticalCenter
+                                                        text: modelData[0] + "–" + modelData[1]
+                                                        font.pointSize: 14; font.bold: true
+                                                    }
+                                                    Text {
+                                                        anchors.verticalCenter: parent.verticalCenter
+                                                        text: "x"
+                                                        font.pointSize: 13; font.bold: true; color: "#333"
+                                                    }
                                                 }
                                                 MouseArea {
                                                     anchors.fill: parent
@@ -730,25 +753,29 @@ Rectangle {
                                 }
 
                                 // "+" button — adds the current scrub range to this layer
+                                // PRIMARY action on a layer card: filled black with white "+".
                                 Rectangle {
                                     id: addBtn
                                     anchors.right: deleteBtn.left; anchors.rightMargin: 10
                                     anchors.verticalCenter: parent.verticalCenter
                                     width: 70; height: 70; radius: 8
-                                    color: "white"; border.width: 2; border.color: "black"
-                                    Text { anchors.centerIn: parent; text: "+"; font.pointSize: 32; font.bold: true }
+                                    color: "black"
+                                    Text { anchors.centerIn: parent; text: "+"; font.pointSize: 32; font.bold: true; color: "white" }
                                     MouseArea {
                                         anchors.fill: parent
                                         onClicked: () => root.addRangeToLayer(index)
                                     }
                                 }
+                                // TERTIARY/destructive: dark-grey 2px border + bold text, smaller. On
+                                // e-ink, thin strokes/light fills dither poorly, so "subordinate"
+                                // means smaller + grey, NOT thin or light.
                                 Rectangle {
                                     id: deleteBtn
                                     anchors.right: parent.right; anchors.rightMargin: 10
                                     anchors.verticalCenter: parent.verticalCenter
-                                    width: 60; height: 70; radius: 8
-                                    color: "white"; border.width: 2; border.color: "#aaa"
-                                    Text { anchors.centerIn: parent; text: "X"; font.pointSize: 22; font.bold: true; color: "#666" }
+                                    width: 50; height: 50; radius: 8
+                                    color: "white"; border.width: 2; border.color: "#555"
+                                    Text { anchors.centerIn: parent; text: "X"; font.pointSize: 18; font.bold: true; color: "#333" }
                                     MouseArea {
                                         anchors.fill: parent
                                         onClicked: () => root.deleteLayer(index)
@@ -766,11 +793,14 @@ Rectangle {
                 id: applyRow
                 anchors.bottom: parent.bottom
                 anchors.left: parent.left
+                anchors.right: parent.right
                 spacing: 18
+
+                // PRIMARY: filled black, white text, larger.
                 Rectangle {
-                    width: 240; height: 70; radius: 6
-                    color: "white"; border.width: 2; border.color: "black"
-                    Text { anchors.centerIn: parent; text: "Apply"; font.pointSize: 22; font.bold: true }
+                    width: 240; height: 80; radius: 8
+                    color: "black"
+                    Text { anchors.centerIn: parent; text: "Apply"; font.pointSize: 26; font.bold: true; color: "white" }
                     MouseArea {
                         anchors.fill: parent
                         onClicked: () => {
@@ -784,19 +814,25 @@ Rectangle {
                         }
                     }
                 }
-                Rectangle {
-                    width: 240; height: 70; radius: 6
-                    color: "white"; border.width: 2; border.color: "black"
-                    Text { anchors.centerIn: parent; text: "Restore backup"; font.pointSize: 18 }
-                    MouseArea {
-                        anchors.fill: parent
-                        onClicked: () => {
-                            var req = {
-                                notebook_uuid: root.selectedNotebookUuid,
-                                page_uuid: root.selectedPage.page_uuid
+                // TERTIARY/destructive: dark-grey 2px border + bold text, smaller — pushed to the right.
+                Item {
+                    width: applyRow.width - 240 - 18
+                    height: 80
+                    Rectangle {
+                        anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                        width: 180; height: 60; radius: 6
+                        color: "white"; border.width: 2; border.color: "#555"
+                        Text { anchors.centerIn: parent; text: "Restore backup"; font.pointSize: 16; font.bold: true; color: "#333" }
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: () => {
+                                var req = {
+                                    notebook_uuid: root.selectedNotebookUuid,
+                                    page_uuid: root.selectedPage.page_uuid
+                                }
+                                root.status = "restoring..."
+                                appload.sendMessage(root.msgRestoreBackup, JSON.stringify(req))
                             }
-                            root.status = "restoring..."
-                            appload.sendMessage(root.msgRestoreBackup, JSON.stringify(req))
                         }
                     }
                 }
@@ -817,7 +853,7 @@ Rectangle {
                 }
                 Text {
                     text: root.applyResultHint
-                    font.pointSize: 18; color: "#555"; horizontalAlignment: Text.AlignHCenter
+                    font.pointSize: 18; font.bold: true; color: "#333"; horizontalAlignment: Text.AlignHCenter
                     width: 1300; wrapMode: Text.WordWrap
                 }
             }
