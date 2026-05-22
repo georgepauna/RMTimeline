@@ -10,7 +10,9 @@ This file is the entrypoint for any new session. It captures decisions reached s
 
 ## Status
 
-**Phase 0 fully passed (May 2026).** rmscene v0.8.0 round-trips rMPP-produced `.rm` files byte-exact, writing renamed layers + visibility-toggled layers back to the device works (xochitl renders the new state correctly), and concurrent writes while xochitl is running are honored on next document open (no service restart needed). Architecture from this file is validated end-to-end on real hardware.
+**v0 functional and visually complete (May 2026).** Full chapter editor running on rMPP — open AppLoad → RMTimeline → notebook grid → page list → detail screen with **in-app stroke rendering**, a finger-sized scrubber (90px round handle, 28px track, ±1/±10 stepper buttons) that reveals strokes chronologically, and "Use scrub @ K" to record cut points. Tap Apply, close the app, open the notebook in xochitl, present from the layered output. Backup-restore included.
+
+Phase 0 fully passed earlier (rmscene v0.8.0 round-trips rMPP-produced `.rm` files byte-exact, writing renamed layers + visibility-toggled layers back to the device works, concurrent writes are honored on next document open). Architecture from this file is validated end-to-end on real hardware.
 
 Validation artifacts live under `tools/phase0/`:
 - `inspect_and_roundtrip.py` — parse + write_blocks round-trip check

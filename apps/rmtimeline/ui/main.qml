@@ -47,6 +47,32 @@ Rectangle {
     // now. Drives the scrubber and the Canvas repaint.
     property int scrubIndex: 0
 
+    // Axis-aligned bounding box of all strokes on the current page, computed
+    // when `strokes` changes. Used by the Canvas to fit-to-content so a small
+    // drawing in the corner of a page fills the preview instead of being
+    // dwarfed by empty paper. Kept stable across scrubbing — we don't want
+    // the view to zoom in/out as strokes appear and disappear.
+    property var strokeBBox: computeStrokeBBox(strokes)
+
+    function computeStrokeBBox(strokes) {
+        var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity
+        for (var i = 0; i < strokes.length; i++) {
+            var pts = strokes[i].points
+            for (var j = 0; j < pts.length; j += 2) {
+                var x = pts[j], y = pts[j+1]
+                if (x < minX) minX = x
+                if (x > maxX) maxX = x
+                if (y < minY) minY = y
+                if (y > maxY) maxY = y
+            }
+        }
+        if (!isFinite(minX)) {
+            // Fall back to the full rMPP page when there are no strokes.
+            return { minX: -pageWidth / 2, maxX: pageWidth / 2, minY: 0, maxY: pageHeight }
+        }
+        return { minX: minX, maxX: maxX, minY: minY, maxY: maxY }
+    }
+
     signal close
     function unloading() { console.log("RMTimeline unloading"); }
 
@@ -174,11 +200,12 @@ Rectangle {
 
             Text {
                 id: nbHeader
-                text: "Pick a notebook"
+                text: "Pick a notebook  (" + root.notebooks.length + ")"
                 font.pointSize: 22
                 font.bold: true
             }
-            ListView {
+            GridView {
+                id: notebookGrid
                 anchors.top: nbHeader.bottom
                 anchors.topMargin: 16
                 anchors.left: parent.left
@@ -186,38 +213,54 @@ Rectangle {
                 anchors.bottom: parent.bottom
                 model: root.notebooks
                 clip: true
-                spacing: 6
+                cellWidth: 380
+                cellHeight: 120
 
-                delegate: Rectangle {
-                    width: ListView.view.width
-                    height: 100
-                    border.width: 2
-                    border.color: "black"
-                    color: "white"
+                delegate: Item {
+                    width: notebookGrid.cellWidth
+                    height: notebookGrid.cellHeight
 
-                    Text {
-                        anchors.left: parent.left
-                        anchors.leftMargin: 24
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: modelData.name
-                        font.pointSize: 22
-                    }
-                    Text {
-                        anchors.right: parent.right
-                        anchors.rightMargin: 24
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: modelData.page_count + " page" + (modelData.page_count === 1 ? "" : "s")
-                        font.pointSize: 16
-                        color: "#555"
-                    }
-                    MouseArea {
+                    Rectangle {
                         anchors.fill: parent
-                        onClicked: () => {
-                            root.selectedNotebookUuid = modelData.uuid
-                            root.selectedNotebookName = modelData.name
-                            root.pages = []
-                            root.status = "loading pages..."
-                            appload.sendMessage(root.msgListPages, modelData.uuid)
+                        anchors.margins: 8
+                        border.width: 2
+                        border.color: "black"
+                        color: "white"
+                        radius: 6
+
+                        Column {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.leftMargin: 20
+                            anchors.rightMargin: 20
+                            spacing: 12
+
+                            Text {
+                                width: parent.width
+                                text: modelData.name
+                                font.pointSize: 22
+                                font.bold: true
+                                elide: Text.ElideRight
+                                wrapMode: Text.NoWrap
+                            }
+                            Text {
+                                width: parent.width
+                                text: modelData.page_count + " page" + (modelData.page_count === 1 ? "" : "s")
+                                font.pointSize: 16
+                                color: "#555"
+                            }
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: () => {
+                                root.selectedNotebookUuid = modelData.uuid
+                                root.selectedNotebookName = modelData.name
+                                root.pages = []
+                                root.status = "loading pages..."
+                                appload.sendMessage(root.msgListPages, modelData.uuid)
+                            }
                         }
                     }
                 }
@@ -331,14 +374,20 @@ Rectangle {
                         var strokes = root.strokes
                         if (!strokes || strokes.length === 0) return
 
-                        // Scale page coordinates to canvas while preserving aspect ratio.
-                        var sx = width  / root.pageWidth
-                        var sy = height / root.pageHeight
-                        var s  = Math.min(sx, sy)
-                        var drawnW = root.pageWidth  * s
-                        var drawnH = root.pageHeight * s
-                        var offsetX = (width  - drawnW) / 2 + drawnW / 2 // centre, then add half so v2-centred x lands right
-                        var offsetY = (height - drawnH) / 2
+                        // Fit-to-content: use the full-page bbox of every stroke so the
+                        // preview zooms onto where the user actually drew, with a small
+                        // margin around the bounding box.
+                        var bbox = root.strokeBBox
+                        var padPx = 30
+                        var bboxW = Math.max(1, bbox.maxX - bbox.minX)
+                        var bboxH = Math.max(1, bbox.maxY - bbox.minY)
+                        var availW = width  - 2 * padPx
+                        var availH = height - 2 * padPx
+                        var s = Math.min(availW / bboxW, availH / bboxH)
+                        var drawnW = bboxW * s
+                        var drawnH = bboxH * s
+                        var offsetX = (width  - drawnW) / 2 - bbox.minX * s
+                        var offsetY = (height - drawnH) / 2 - bbox.minY * s
 
                         ctx.lineCap   = "round"
                         ctx.lineJoin  = "round"
@@ -385,29 +434,133 @@ Rectangle {
                         target: root
                         function onStrokesChanged()    { pageCanvas.requestPaint() }
                         function onScrubIndexChanged() { pageCanvas.requestPaint() }
+                        function onStrokeBBoxChanged() { pageCanvas.requestPaint() }
                     }
                 }
             }
 
-            // Scrub slider + label
-            Slider {
-                id: scrubber
+            // Scrub slider — finger-sized track and handle for the e-ink touch surface.
+            Item {
+                id: scrubberRow
                 anchors.top: canvasFrame.bottom
-                anchors.topMargin: 14
+                anchors.topMargin: 18
                 anchors.left: parent.left
                 anchors.right: parent.right
-                from: 0
-                to: Math.max(1, root.strokes.length)
-                stepSize: 1
-                value: root.scrubIndex
-                snapMode: Slider.SnapAlways
-                onValueChanged: root.scrubIndex = Math.round(value)
+                height: 120
+
+                // -10 / -1 / +1 / +10 stepper buttons for precise positioning,
+                // since fine control on a touch slider over 100+ strokes is hard.
+                Row {
+                    id: leftSteppers
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 10
+                    Repeater {
+                        model: [["−10", -10], ["−1", -1]]
+                        delegate: Rectangle {
+                            width: 90; height: 90
+                            border.width: 2; border.color: "black"; radius: 8
+                            color: "white"
+                            Text {
+                                anchors.centerIn: parent
+                                text: modelData[0]
+                                font.pointSize: 26
+                                font.bold: true
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: () => {
+                                    var v = root.scrubIndex + modelData[1]
+                                    if (v < 0) v = 0
+                                    if (v > root.strokes.length) v = root.strokes.length
+                                    root.scrubIndex = v
+                                }
+                            }
+                        }
+                    }
+                }
+                Row {
+                    id: rightSteppers
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 10
+                    Repeater {
+                        model: [["+1", 1], ["+10", 10]]
+                        delegate: Rectangle {
+                            width: 90; height: 90
+                            border.width: 2; border.color: "black"; radius: 8
+                            color: "white"
+                            Text {
+                                anchors.centerIn: parent
+                                text: modelData[0]
+                                font.pointSize: 26
+                                font.bold: true
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: () => {
+                                    var v = root.scrubIndex + modelData[1]
+                                    if (v < 0) v = 0
+                                    if (v > root.strokes.length) v = root.strokes.length
+                                    root.scrubIndex = v
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Slider {
+                    id: scrubber
+                    anchors.left: leftSteppers.right
+                    anchors.right: rightSteppers.left
+                    anchors.leftMargin: 24
+                    anchors.rightMargin: 24
+                    anchors.verticalCenter: parent.verticalCenter
+                    height: 100
+                    from: 0
+                    to: Math.max(1, root.strokes.length)
+                    stepSize: 1
+                    value: root.scrubIndex
+                    snapMode: Slider.SnapAlways
+                    onValueChanged: root.scrubIndex = Math.round(value)
+
+                    // Big, e-ink-friendly track + handle.
+                    background: Rectangle {
+                        x: scrubber.leftPadding
+                        y: scrubber.topPadding + scrubber.availableHeight / 2 - height / 2
+                        implicitWidth: 200
+                        implicitHeight: 28
+                        width: scrubber.availableWidth
+                        height: implicitHeight
+                        radius: 14
+                        color: "#e0e0e0"
+                        border.width: 2
+                        border.color: "black"
+
+                        Rectangle {
+                            width: scrubber.visualPosition * parent.width
+                            height: parent.height
+                            color: "#666"
+                            radius: 14
+                        }
+                    }
+                    handle: Rectangle {
+                        x: scrubber.leftPadding + scrubber.visualPosition * (scrubber.availableWidth - width)
+                        y: scrubber.topPadding + scrubber.availableHeight / 2 - height / 2
+                        implicitWidth: 90
+                        implicitHeight: 90
+                        radius: 45
+                        color: scrubber.pressed ? "#333" : "white"
+                        border.color: "black"
+                        border.width: 4
+                    }
+                }
             }
 
             // Cuts + names text fields
             Row {
                 id: formRow
-                anchors.top: scrubber.bottom
+                anchors.top: scrubberRow.bottom
                 anchors.topMargin: 18
                 spacing: 24
 
