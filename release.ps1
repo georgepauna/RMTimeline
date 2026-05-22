@@ -63,12 +63,17 @@ try {
 Remove-Item -Recurse -Force $stage
 
 # Also copy install.sh into the release so users can grab the right
-# version's installer from a versioned release URL. Force LF endings so the
+# version's installer from a versioned release URL. Strip CR bytes so the
 # busybox sh on the rMPP can parse it regardless of how git checked it out.
-$installScript = Get-Content (Join-Path $here "install.sh") -Raw
-$installScript = $installScript -replace "`r`n", "`n"
-$installLfPath = Join-Path $releaseDir "install.sh"
-[System.IO.File]::WriteAllText($installLfPath, $installScript)
+# Byte-level strip preserves UTF-8 content verbatim — Get-Content -Raw +
+# WriteAllText would re-encode through cp1252/UTF-16 and mangle non-ASCII
+# (we ate an em-dash that way in the first try at v0.1.0).
+$installBytes = [System.IO.File]::ReadAllBytes((Join-Path $here "install.sh"))
+$lfBytes = [System.Collections.Generic.List[byte]]::new($installBytes.Length)
+foreach ($b in $installBytes) {
+    if ($b -ne 13) { $lfBytes.Add($b) }
+}
+[System.IO.File]::WriteAllBytes((Join-Path $releaseDir "install.sh"), $lfBytes.ToArray())
 
 # Compute sha256 of every artifact (tarball + install.sh).
 $shasumLines = @()
