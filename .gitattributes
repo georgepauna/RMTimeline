@@ -1,2 +1,17 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Keep shell scripts as LF on Windows checkouts so they execute correctly on
+# the rMPP busybox shell after they're uploaded as GitHub release assets.
+*.sh        text eol=lf
+install.sh  text eol=lf
+
+# Keep CRLF on Windows PowerShell + cmd files so they parse cleanly on the dev
+# machine (PowerShell 5.1 is happier with CRLF).
+*.ps1       text eol=crlf
+*.cmd       text eol=crlf
+
+# Treat compiled / binary outputs as binary (no line conversion).
+*.rcc       binary
+*.png       binary
+*.rlib      binary

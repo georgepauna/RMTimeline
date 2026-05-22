@@ -63,8 +63,12 @@ try {
 Remove-Item -Recurse -Force $stage
 
 # Also copy install.sh into the release so users can grab the right
-# version's installer from a versioned release URL.
-Copy-Item (Join-Path $here "install.sh") (Join-Path $releaseDir "install.sh")
+# version's installer from a versioned release URL. Force LF endings so the
+# busybox sh on the rMPP can parse it regardless of how git checked it out.
+$installScript = Get-Content (Join-Path $here "install.sh") -Raw
+$installScript = $installScript -replace "`r`n", "`n"
+$installLfPath = Join-Path $releaseDir "install.sh"
+[System.IO.File]::WriteAllText($installLfPath, $installScript)
 
 # Compute sha256 of every artifact (tarball + install.sh).
 $shasumLines = @()
