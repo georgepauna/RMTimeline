@@ -37,7 +37,10 @@ pub mod scene_tree;
 pub mod tagged;
 pub mod tree_node;
 
-pub use chapter::{apply_chapter_plan, ChapterError, ChapterPlan, ChapterReport, ROOT_NODE_ID};
+pub use chapter::{
+    apply_chapter_plan, apply_layer_assignment, ChapterError, ChapterPlan, ChapterReport,
+    LayerAssignment, LayerAssignmentReport, LayerSpec, ROOT_NODE_ID,
+};
 pub use scene_group_item::{SceneGroupItemBlock, BLOCK_TYPE_SCENE_GROUP_ITEM};
 pub use scene_line_item::{Line, Point, SceneLineItemBlock};
 pub use scene_tree::{SceneTreeBlock, BLOCK_TYPE_SCENE_TREE};

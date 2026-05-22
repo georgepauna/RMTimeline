@@ -129,6 +129,335 @@ pub struct ChapterReport {
     pub original_layers_hidden: usize,
 }
 
+/// Spec for one user-defined layer in a `LayerAssignment`. A layer's strokes
+/// are the union of half-open `[start, end)` index ranges into the page's
+/// chronological visible-stroke list. Ranges within a layer may be
+/// non-contiguous; ranges across different layers must be disjoint.
+#[derive(Debug, Clone)]
+pub struct LayerSpec {
+    /// Display label in xochitl's layer panel.
+    pub name: String,
+    /// `visible` flag the layer is created with.
+    pub visible: bool,
+    /// Half-open stroke-index ranges. Each `(start, end)` covers indices
+    /// `start..end` of the visible-stroke list.
+    pub ranges: Vec<(usize, usize)>,
+}
+
+/// User-supplied layer assignment. Unlike `ChapterPlan`'s contiguous-cuts
+/// model, this lets each layer own arbitrary stroke subsets (possibly
+/// non-contiguous). Strokes not in any layer's ranges are left in their
+/// original parent layers.
+#[derive(Debug, Clone)]
+pub struct LayerAssignment {
+    /// One spec per output layer.
+    pub layers: Vec<LayerSpec>,
+    /// Lamport clock base for newly minted CRDT ids. Use a value higher than
+    /// any clock in the source file (10_000 is a safe default).
+    pub clock_base: u64,
+    /// Author byte for newly minted CRDT ids. `1` matches the device's own author slot.
+    pub author_byte: u8,
+}
+
+impl Default for LayerAssignment {
+    fn default() -> Self {
+        Self { layers: Vec::new(), clock_base: 10_000, author_byte: 1 }
+    }
+}
+
+/// Summary of what `apply_layer_assignment` did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LayerAssignmentReport {
+    /// Total new layers created.
+    pub layers_created: usize,
+    /// Total strokes reassigned (sum of all ranges' lengths).
+    pub strokes_reassigned: usize,
+    /// Number of visible strokes NOT covered by any range, which were left in
+    /// their original parent (and thus end up hidden since original layers
+    /// are flipped to invisible).
+    pub strokes_unassigned: usize,
+    /// Number of pre-existing non-root layers that were flipped to `visible=false`.
+    pub original_layers_hidden: usize,
+}
+
+/// Apply `assignment` to `rm` in place. Each `LayerSpec` becomes one new tree
+/// layer; strokes are reassigned according to its ranges. Strokes not in any
+/// range stay in their original parent (and become hidden when we flip the
+/// pre-existing layers to invisible).
+pub fn apply_layer_assignment(
+    rm: &mut RmFile,
+    assignment: &LayerAssignment,
+) -> Result<LayerAssignmentReport, ChapterError> {
+    if assignment.layers.is_empty() {
+        return Err(ChapterError::ZeroStages);
+    }
+
+    // ----- 1. Find visible strokes in file order ----------------------------
+    let mut visible_blocks: Vec<usize> = Vec::new();
+    for (i, block) in rm.blocks.iter().enumerate() {
+        let Block::Opaque(o) = block;
+        if o.block_type != BLOCK_TYPE_SCENE_LINE_ITEM {
+            continue;
+        }
+        let line = SceneLineItemBlock::parse(o)?;
+        if !line.is_tombstoned() {
+            visible_blocks.push(i);
+        }
+    }
+    let stroke_count = visible_blocks.len();
+
+    // ----- 2. Validate ranges + build stroke→layer mapping ------------------
+    // Maps stroke index → layer index. None means "unassigned".
+    let mut stroke_to_layer: Vec<Option<usize>> = vec![None; stroke_count];
+    for (layer_idx, layer) in assignment.layers.iter().enumerate() {
+        for &(start, end) in &layer.ranges {
+            if start >= end {
+                return Err(ChapterError::CutsNotMonotonic);
+            }
+            if end > stroke_count {
+                return Err(ChapterError::CutOutOfBounds { cut: end, stroke_count });
+            }
+            for i in start..end {
+                if stroke_to_layer[i].is_some() {
+                    return Err(ChapterError::CutsNotMonotonic);
+                }
+                stroke_to_layer[i] = Some(layer_idx);
+            }
+        }
+    }
+
+    let n_layers = assignment.layers.len();
+
+    // ----- 3. Mint CRDT ids for new layers + group items ------------------
+    // Use a clock_base that's strictly greater than any clock value already
+    // referenced in the file. The caller's `assignment.clock_base` is a
+    // floor; if the file already used higher values (from prior Apply runs)
+    // we bump past them, otherwise new node_ids would collide with stale
+    // TreeNodeBlocks and the layer panel would accumulate duplicates on
+    // every Apply.
+    let observed_max_clock = max_observed_clock(rm);
+    let clock_base = assignment.clock_base.max(observed_max_clock + 100);
+    let layer_node_ids: Vec<CrdtId> = (0..n_layers)
+        .map(|i| CrdtId::new(assignment.author_byte, clock_base + i as u64))
+        .collect();
+    let layer_group_item_ids: Vec<CrdtId> = (0..n_layers)
+        .map(|i| {
+            CrdtId::new(
+                assignment.author_byte,
+                clock_base + n_layers as u64 + i as u64,
+            )
+        })
+        .collect();
+
+    // ----- 4. Build the per-layer SceneTreeBlocks + TreeNodeBlocks --------
+    // (SceneGroupItemBlocks are built later, after we know what root's tail
+    // child item is — that depends on which existing layers we'll remove.)
+    let mut new_scene_trees: Vec<OpaqueBlock> = Vec::with_capacity(n_layers);
+    let mut new_tree_nodes: Vec<OpaqueBlock> = Vec::with_capacity(n_layers);
+    let lww_clock_base = assignment.clock_base + 3 * n_layers as u64;
+    for (i, layer) in assignment.layers.iter().enumerate() {
+        let node_id = layer_node_ids[i];
+        new_scene_trees.push(
+            SceneTreeBlock {
+                reserved: 0,
+                min_version: 1,
+                current_version: 1,
+                tree_id: node_id,
+                node_id: CrdtId::new(0, 0),
+                is_update: true,
+                parent_id: ROOT_NODE_ID,
+            }
+            .to_opaque(),
+        );
+        new_tree_nodes.push(
+            TreeNodeBlock {
+                reserved: 0,
+                min_version: 1,
+                current_version: 1,
+                node_id,
+                label: LwwValue {
+                    timestamp: CrdtId::new(assignment.author_byte, assignment.clock_base + i as u64 + 1),
+                    value: layer.name.clone(),
+                },
+                visible: LwwValue {
+                    timestamp: CrdtId::new(assignment.author_byte, lww_clock_base + i as u64),
+                    value: layer.visible,
+                },
+                tail: Vec::new(),
+            }
+            .to_opaque(),
+        );
+    }
+
+    // ----- 5. Reassign strokes + rewrite their left_id chains -----------
+    // Group covered strokes by destination layer, keeping file order so the
+    // within-layer chain stays chronological.
+    let mut strokes_by_layer: Vec<Vec<usize>> = vec![Vec::new(); n_layers];
+    let mut strokes_reassigned = 0;
+    let mut strokes_unassigned = 0;
+    for (pos, dest) in stroke_to_layer.iter().enumerate() {
+        match dest {
+            Some(layer_idx) => {
+                strokes_by_layer[*layer_idx].push(pos);
+                strokes_reassigned += 1;
+            }
+            None => {
+                strokes_unassigned += 1;
+            }
+        }
+    }
+    for (layer_idx, members) in strokes_by_layer.iter().enumerate() {
+        let layer_node = layer_node_ids[layer_idx];
+        let mut prev_item_id = CrdtId::new(0, 0);
+        for &pos in members {
+            let block_idx = visible_blocks[pos];
+            let Block::Opaque(o) = &rm.blocks[block_idx];
+            let mut line = SceneLineItemBlock::parse(o)?;
+            line.parent_id = layer_node;
+            line.left_id = prev_item_id;
+            line.right_id = CrdtId::new(0, 0);
+            prev_item_id = line.item_id;
+            rm.blocks[block_idx] = Block::Opaque(line.to_opaque());
+        }
+    }
+
+    // Tombstone any visible stroke that wasn't covered by any range in the
+    // plan. The plan represents the user's complete intent, so an unassigned
+    // stroke is one they chose to drop. Without this step, the stroke stays
+    // in its original parent layer, which keeps that layer non-empty and
+    // therefore non-removable in step 6 — producing the "ghost hidden
+    // layers" the user was seeing after delete-and-apply.
+    for (pos, dest) in stroke_to_layer.iter().enumerate() {
+        if dest.is_some() {
+            continue;
+        }
+        let block_idx = visible_blocks[pos];
+        let Block::Opaque(o) = &rm.blocks[block_idx];
+        let mut line = SceneLineItemBlock::parse(o)?;
+        line.deleted_length = 1;
+        line.value_tail = Vec::new();
+        rm.blocks[block_idx] = Block::Opaque(line.to_opaque());
+    }
+
+    // ----- 6. Tombstone (don't delete) pre-existing root-child layers ----
+    // The reason: xochitl caches the notebook's CRDT state in memory while
+    // the document is loaded. When we write the file and xochitl re-reads,
+    // it merges its cache with disk. A hard delete of a block doesn't carry
+    // through CRDT merges — the cache's "alive" copy wins, and the deleted
+    // layer comes back. To genuinely remove a root-child placement we have
+    // to tombstone the SceneGroupItemBlock (CRDT-sticky deletion) and leave
+    // it on disk. The TreeNodeBlock and SceneTreeBlock that it referenced
+    // are kept too — they're orphaned without a placing group item, so
+    // xochitl won't show them in the layer panel. Yes, this means the file
+    // accumulates dead TreeNodeBlocks over many Applies; in practice that's
+    // a few hundred bytes per Apply, well below the threshold where it would
+    // matter. A periodic garbage-collect pass is future work.
+    let mut last_root_child_item_id = CrdtId::new(0, 0);
+    let mut layers_tombstoned = 0usize;
+    for block in rm.blocks.iter_mut() {
+        let Block::Opaque(o) = block;
+        if o.block_type != BLOCK_TYPE_SCENE_GROUP_ITEM {
+            continue;
+        }
+        let Ok(mut g) = SceneGroupItemBlock::parse(o) else { continue };
+        if g.parent_id != ROOT_NODE_ID {
+            continue;
+        }
+        // Remember the last item_id in the existing sequence so our first new
+        // group item chains off it (CRDT order is determined by left_id even
+        // when the predecessor is tombstoned).
+        if g.right_id == CrdtId::new(0, 0) {
+            last_root_child_item_id = g.item_id;
+        }
+        if g.is_tombstoned() {
+            continue;
+        }
+        g.deleted_length = 1;
+        g.value = None;
+        g.extra_value_data = Vec::new();
+        *block = Block::Opaque(g.to_opaque());
+        layers_tombstoned += 1;
+    }
+
+    // ----- 7. Build + splice the new layer blocks ------------------------
+    let mut new_group_items: Vec<OpaqueBlock> = Vec::with_capacity(n_layers);
+    for i in 0..n_layers {
+        let node_id = layer_node_ids[i];
+        let left = if i == 0 { last_root_child_item_id } else { layer_group_item_ids[i - 1] };
+        new_group_items.push(
+            SceneGroupItemBlock {
+                reserved: 0,
+                min_version: 1,
+                current_version: 1,
+                parent_id: ROOT_NODE_ID,
+                item_id: layer_group_item_ids[i],
+                left_id: left,
+                right_id: CrdtId::new(0, 0),
+                deleted_length: 0,
+                value: Some(node_id),
+                extra_value_data: Vec::new(),
+            }
+            .to_opaque(),
+        );
+    }
+    insert_after_last(&mut rm.blocks, BLOCK_TYPE_SCENE_TREE, new_scene_trees);
+    insert_after_last(&mut rm.blocks, BLOCK_TYPE_TREE_NODE, new_tree_nodes);
+    insert_after_last(&mut rm.blocks, BLOCK_TYPE_SCENE_GROUP_ITEM, new_group_items);
+
+    Ok(LayerAssignmentReport {
+        layers_created: n_layers,
+        strokes_reassigned,
+        strokes_unassigned,
+        original_layers_hidden: layers_tombstoned,
+    })
+}
+
+/// Scan every block in `rm` and return the largest `part2` value of any
+/// `CrdtId` we find (across all block types we know how to deep-parse).
+/// Used to seed a fresh `clock_base` that won't collide with pre-existing ids.
+fn max_observed_clock(rm: &RmFile) -> u64 {
+    let mut max_clock = 0u64;
+    let mut bump = |id: CrdtId| { if id.part2 > max_clock { max_clock = id.part2; } };
+    for block in &rm.blocks {
+        let Block::Opaque(o) = block;
+        match o.block_type {
+            BLOCK_TYPE_TREE_NODE => {
+                if let Ok(tn) = TreeNodeBlock::parse(o) {
+                    bump(tn.node_id);
+                    bump(tn.label.timestamp);
+                    bump(tn.visible.timestamp);
+                }
+            }
+            BLOCK_TYPE_SCENE_TREE => {
+                if let Ok(st) = SceneTreeBlock::parse(o) {
+                    bump(st.tree_id);
+                    bump(st.node_id);
+                    bump(st.parent_id);
+                }
+            }
+            BLOCK_TYPE_SCENE_GROUP_ITEM => {
+                if let Ok(g) = SceneGroupItemBlock::parse(o) {
+                    bump(g.parent_id);
+                    bump(g.item_id);
+                    bump(g.left_id);
+                    bump(g.right_id);
+                    if let Some(v) = g.value { bump(v); }
+                }
+            }
+            BLOCK_TYPE_SCENE_LINE_ITEM => {
+                if let Ok(line) = SceneLineItemBlock::parse(o) {
+                    bump(line.parent_id);
+                    bump(line.item_id);
+                    bump(line.left_id);
+                    bump(line.right_id);
+                }
+            }
+            _ => {}
+        }
+    }
+    max_clock
+}
+
 /// Apply `plan` to `rm` in place. New stage layers are appended after the
 /// existing blocks of each type so the file structure stays close to what
 /// rmscene/xochitl produce.
