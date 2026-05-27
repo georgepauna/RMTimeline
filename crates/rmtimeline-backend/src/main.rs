@@ -431,6 +431,11 @@ struct StrokeOut {
     /// Line v2 convention has `x` centred on the page; QML adds `page_width/2`
     /// before drawing.
     points: Vec<f32>,
+    /// Representative stroke width in page-coordinate units, so the frontend can
+    /// apply the same page->canvas scale it uses for `points`. A fineliner lands
+    /// near 2, a marker much wider — this is what makes rendered thickness track
+    /// the original pen.
+    width: f32,
 }
 
 impl RmTimelineBackend {
@@ -451,15 +456,27 @@ fn build_strokes(rm: &RmFile) -> Vec<StrokeOut> {
         }
         let Ok(Some(geometry)) = line_block.parse_line() else { continue };
         let mut flat = Vec::with_capacity(geometry.points.len() * 2);
+        let mut width_sum = 0.0f64;
         for p in &geometry.points {
             flat.push(p.x);
             flat.push(p.y);
+            width_sum += f64::from(p.width);
         }
+        // Per-point `width` is stored as `real_width * 4` (quarter page units) for
+        // both Line v1 and v2; divide by 4 to recover page units that match x/y.
+        // Averaging across the stroke gives a representative pen thickness — we skip
+        // per-point taper since the in-app view is just a cut-picking preview.
+        let width = if geometry.points.is_empty() {
+            0.0
+        } else {
+            (width_sum / geometry.points.len() as f64 / 4.0) as f32
+        };
         out.push(StrokeOut {
             item_id: (line_block.item_id.part1, line_block.item_id.part2),
             color: geometry.color,
             tool: geometry.tool,
             points: flat,
+            width,
         });
     }
     out

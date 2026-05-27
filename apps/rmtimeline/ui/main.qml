@@ -342,13 +342,16 @@ Rectangle {
 
                         ctx.lineCap   = "round"
                         ctx.lineJoin  = "round"
-                        ctx.lineWidth = 2
 
                         var n = Math.min(root.scrubIndex, strokes.length)
                         for (var i = 0; i < n; i++) {
                             var st = strokes[i]
                             var pts = st.points
                             if (!pts || pts.length < 4) continue
+                            // st.width is in page units (same space as points); scale
+                            // it like the coordinates, with a 1px floor so the thinnest
+                            // pens stay visible when the page is shrunk to fit.
+                            ctx.lineWidth = Math.max(1, (st.width || 0) * s)
                             ctx.strokeStyle = colorForStroke(st)
                             ctx.beginPath()
                             for (var j = 0; j < pts.length; j += 2) {
